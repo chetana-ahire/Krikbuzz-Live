@@ -1,8 +1,8 @@
 import { useEffect, useState, useCallback } from "react";
 import "./App.css";
 
-const API = "http://127.0.0.1:8000";
-const WS = "ws://127.0.0.1:8000";
+const API = "https://krikbuzz-live-uo8m.onrender.com";
+const WS = "wss://krikbuzz-live-uo8m.onrender.com";
 
 function App() {
   const [matches, setMatches] = useState([]);

@@ -8,7 +8,7 @@ MATCH_ID = 1
 LAST_SEQUENCE = 0
 
 async def test_websocket():
-    uri = f"ws://127.0.0.1:8000/ws?matchId={MATCH_ID}&since={LAST_SEQUENCE}"
+    uri = f"wss://krikbuzz-live-uo8m.onrender.com/ws?matchId={MATCH_ID}&since={LAST_SEQUENCE}"
 
     print("Connecting to Krikbuzz Live...")
 
