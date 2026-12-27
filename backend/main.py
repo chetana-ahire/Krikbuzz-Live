@@ -1,3 +1,4 @@
+import os
 
 from fastapi import (
     FastAPI, Depends, HTTPException,
@@ -6,7 +7,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import text, inspect
 from sqlalchemy.exc import IntegrityError
 from database import engine, Base, get_db, SessionLocal
 from models import User, Match, Ball, Prediction
@@ -25,14 +26,16 @@ Base.metadata.create_all(bind=engine)
 
 
 def migrate_match_columns():
+    inspector = inspect(engine)
+
+    columns = [
+        column["name"]
+        for column in inspector.get_columns("matches")
+    ]
+
     with engine.begin() as connection:
-        columns = connection.execute(
-            text("PRAGMA table_info(matches)")
-        ).fetchall()
 
-        column_names = {column[1] for column in columns}
-
-        if "striker" not in column_names:
+        if "striker" not in columns:
             connection.execute(
                 text(
                     "ALTER TABLE matches "
@@ -40,7 +43,7 @@ def migrate_match_columns():
                 )
             )
 
-        if "non_striker" not in column_names:
+        if "non_striker" not in columns:
             connection.execute(
                 text(
                     "ALTER TABLE matches "
@@ -62,11 +65,15 @@ app = FastAPI(
     version="8.1.0"
 )
 
+
+# CORS - LOCAL + RENDER FRONTEND
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:5173",
-        "http://127.0.0.1:5173"
+        "http://127.0.0.1:5173",
+        "https://krikbuzz-frontend-85f1.onrender.com"
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -85,6 +92,7 @@ class ConnectionManager:
 
     async def connect(self, match_id, websocket):
         await websocket.accept()
+
         self.active_connections.setdefault(
             match_id, []
         ).append(websocket)
@@ -124,7 +132,12 @@ pwd_context = CryptContext(
     deprecated="auto"
 )
 
-SECRET_KEY = "CHANGE_THIS_TO_A_NEW_RANDOM_SECRET_BEFORE_DEPLOYMENT"
+# Production मध्ये Render Environment मध्ये SECRET_KEY सेट कर.
+SECRET_KEY = os.getenv(
+    "SECRET_KEY",
+    "local-development-secret-change-this"
+)
+
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60
 
@@ -241,8 +254,6 @@ class BallCreate(BaseModel):
     ball_type: str = "legal"
     commentary: str = ""
 
-
-# NEW: PREDICTION REQUEST MODEL
 
 class PredictionCreate(BaseModel):
     predicted_winner: str
@@ -463,7 +474,7 @@ def calculate_match_result(match):
 
 
 # ==========================================
-# NEW: PREDICTION HELPERS
+# PREDICTION HELPERS
 # ==========================================
 
 def get_prediction_stats(db, match):
@@ -753,7 +764,6 @@ def delete_match(
         Ball.match_id == match_id
     ).delete(synchronize_session=False)
 
-    # NEW: DELETE MATCH PREDICTIONS
     db.query(Prediction).filter(
         Prediction.match_id == match_id
     ).delete(synchronize_session=False)
@@ -867,7 +877,6 @@ async def add_ball(
                 detail="For this wicket action, runs and extras must be zero"
             )
 
-    # Current innings score
     if data.innings == 1:
         current_wickets = match.team1_wickets or 0
         current_total = match.team1_runs or 0
@@ -881,7 +890,6 @@ async def add_ball(
             detail="This innings is already completed"
         )
 
-    # Current batsmen
     current_striker = (
         match.striker or data.batsman.strip()
     )
@@ -916,12 +924,10 @@ async def add_ball(
             detail="Striker and non-striker cannot be the same"
         )
 
-    # Check if this wicket ends the innings
     innings_will_be_all_out = (
         current_wickets + actual_wickets >= 10
     )
 
-    # New batsman is needed only when innings continues
     if actual_wickets > 0 and not innings_will_be_all_out:
         if not data.new_batsman or not data.new_batsman.strip():
             raise HTTPException(
@@ -946,7 +952,6 @@ async def add_ball(
                 detail="New batsman cannot be the non-striker"
             )
 
-    # Ball sequence
     last_ball = db.query(Ball).filter(
         Ball.match_id == match_id
     ).order_by(Ball.seq.desc()).first()
@@ -966,7 +971,6 @@ async def add_ball(
     else:
         ball_number = (legal_count % 6) + 1
 
-    # Save ball
     new_ball = Ball(
         match_id=match_id,
         innings=data.innings,
@@ -984,7 +988,6 @@ async def add_ball(
 
     db.add(new_ball)
 
-    # Update team score
     total_runs = data.runs + data.extras
 
     if data.innings == 1:
@@ -997,7 +1000,6 @@ async def add_ball(
     match.status = "live"
     match.is_live = True
 
-    # Wicket and strike handling
     if actual_wickets > 0:
         if innings_will_be_all_out:
             match.striker = None
@@ -1032,10 +1034,6 @@ async def add_ball(
         ):
             rotate_strike(match)
 
-    # ======================================
-    # AUTOMATIC INNINGS SWITCH / MATCH END
-    # ======================================
-
     innings_completed = False
     match_completed = False
 
@@ -1065,7 +1063,6 @@ async def add_ball(
             match.striker = None
             match.non_striker = None
 
-    # Commit changes
     try:
         db.commit()
         db.refresh(new_ball)
@@ -1078,7 +1075,6 @@ async def add_ball(
             detail="Unable to save ball. Please try again."
         )
 
-    # Current innings stats
     current_total = (
         match.team1_runs
         if data.innings == 1
@@ -1569,7 +1565,7 @@ async def start_match(
 
 
 # ==========================================
-# NEW FEATURE: SUBMIT MATCH PREDICTION
+# SUBMIT MATCH PREDICTION
 # ==========================================
 
 @app.post("/api/matches/{match_id}/predictions")
@@ -1589,7 +1585,6 @@ async def submit_prediction(
             detail="Match not found"
         )
 
-    # Prediction only before match starts
     if match.status != "upcoming" or match.is_live:
         raise HTTPException(
             status_code=400,
@@ -1598,7 +1593,6 @@ async def submit_prediction(
 
     selected_team = data.predicted_winner.strip()
 
-    # Validate selected team
     if selected_team.lower() == match.team1.strip().lower():
         selected_team = match.team1
     elif selected_team.lower() == match.team2.strip().lower():
@@ -1609,7 +1603,6 @@ async def submit_prediction(
             detail="Please select a valid team"
         )
 
-    # Check existing prediction
     existing = db.query(Prediction).filter(
         Prediction.user_id == current_user.id,
         Prediction.match_id == match_id
@@ -1641,10 +1634,8 @@ async def submit_prediction(
             detail="You have already predicted for this match"
         )
 
-    # Updated voting statistics
     vote_stats = get_prediction_stats(db, match)
 
-    # Real-time prediction event
     event = {
         "type": "prediction_update",
         **vote_stats
@@ -1660,7 +1651,7 @@ async def submit_prediction(
 
 
 # ==========================================
-# NEW FEATURE: GET PREDICTION RESULTS
+# GET PREDICTION RESULTS
 # ==========================================
 
 @app.get("/api/matches/{match_id}/predictions")
@@ -1682,7 +1673,7 @@ def get_predictions(
 
 
 # ==========================================
-# NEW FEATURE: GET MY PREDICTION
+# GET MY PREDICTION
 # ==========================================
 
 @app.get("/api/matches/{match_id}/my-prediction")
@@ -1768,7 +1759,6 @@ async def live_score(
             "status": match.status
         })
 
-        # NEW: SEND CURRENT PREDICTION STATS ON CONNECT
         prediction_stats = get_prediction_stats(db, match)
 
         await websocket.send_json({
